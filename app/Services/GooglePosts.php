@@ -19,12 +19,12 @@ class GooglePosts extends GoogleBusiness implements \App\Contracts\BusinessProvi
 
     public function review(GoogleConnection $c, string $location, string $id): array
     {
-        return $this->client($c)->get("https://businessprofilereviews.googleapis.com/v1alpha/$location/reviews/$id")->throw()->json();
+        return $this->client($c)->get("https://businessprofilereviews.googleapis.com/v1alpha/$location/reviews/$id")->throw()->json() ?? [];
     }
 
     public function post(GoogleConnection $c, Location $l, string $id): array
     {
-        return $this->client($c)->get($this->url($l, $id))->throw()->json();
+        return $this->client($c)->get($this->url($l, $id))->throw()->json() ?? [];
     }
 
     public function list(GoogleConnection $c, Location $l, ?string $page = null): array
@@ -34,7 +34,7 @@ class GooglePosts extends GoogleBusiness implements \App\Contracts\BusinessProvi
 
     public function create(GoogleConnection $c, Location $l, array $payload): array
     {
-        return $this->client($c)->post($this->url($l), $payload)->throw()->json();
+        return $this->client($c)->post($this->url($l), $payload)->throw()->json() ?? [];
     }
 
     public function update(GoogleConnection $c, Location $l, string $id, string $summary): void

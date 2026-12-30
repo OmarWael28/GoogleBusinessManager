@@ -2,6 +2,7 @@
 namespace Tests\Feature;
 
 use App\Contracts\BusinessProvider;
+use App\Models\AnalyticsProperty;
 use App\Models\Location;
 use App\Models\Media;
 use App\Models\ScheduledPost;
@@ -36,17 +37,27 @@ class AuthorizationTest extends TestCase
         [$la, $lb] = [$this->location($a), $this->location($b)];
         $post = ScheduledPost::create(['user_id' => $a->id, 'location_id' => $la->id, 'payload' => [], 'publish_at' => now()->addDay()]);
         $media = Media::create(['user_id' => $a->id, 'path' => 'posts/a.jpg']);
+        $prop = AnalyticsProperty::create(['user_id' => $a->id, 'account_name' => 'accounts/1', 'account_title' => 'X',
+            'name' => 'properties/1', 'title' => 'Site']);
         $this->actingAs($b);
         $base = "/locations/{$la->id}";
 
-        foreach ([['get', 'reviews'], ['get', 'posts'], ['post', 'posts'], ['put', 'reviews/r/reply'],
-            ['delete', 'reviews/r/reply'], ['patch', 'posts/p'], ['delete', 'posts/p'], ['delete', "queued/{$post->id}"]] as [$method, $path]) {
+        foreach ([['get', 'reviews'], ['get', 'reviews/r'], ['get', 'stats'], ['get', 'performance'], ['get', 'keywords'],
+            ['get', 'posts'], ['get', 'posts/p'], ['post', 'posts'], ['put', 'reviews/r/reply'],
+            ['delete', 'reviews/r/reply'], ['patch', 'posts/p'], ['delete', 'posts/p'],
+            ['patch', "queued/{$post->id}"], ['delete', "queued/{$post->id}"], ['post', "queued/{$post->id}/retry"],
+            ['patch', 'analytics-property']] as [$method, $path]) {
             $this->{$method}("$base/$path")->assertNotFound();
         }
+        // Foreign analytics property and linking someone else's property onto own location.
+        $this->get("/analytics/{$prop->id}")->assertNotFound();
+        $this->patch("/locations/{$lb->id}/analytics-property", ['analytics_property_id' => $prop->id])->assertNotFound();
         // Own location combined with someone else's scheduled post.
         $this->delete("/locations/{$lb->id}/queued/{$post->id}")->assertNotFound();
+        $this->patch("/locations/{$lb->id}/queued/{$post->id}", ['publish_at' => now()->addDays(2)->toDateTimeString(), 'timezone' => 'UTC'])->assertNotFound();
+        $this->post("/locations/{$lb->id}/queued/{$post->id}/retry")->assertNotFound();
 
-        foreach ([$la, $post, $media, $a->connection] as $model) {
+        foreach ([$la, $post, $media, $prop, $a->connection] as $model) {
             $this->assertFalse($b->can('view', $model));
             $this->assertTrue($a->can('delete', $model));
         }

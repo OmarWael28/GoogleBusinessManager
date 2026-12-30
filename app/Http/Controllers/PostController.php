@@ -41,14 +41,14 @@ class PostController extends BusinessController
 
     public function store(Request $r, Location $location)
     {
-        if (! $r->user()->connection) {
+        if (! $r->user()->connection?->hasBusinessAccess()) {
             return redirect()->route('dashboard')->with('error', 'Connect Google first.');
         }
         abort_if($location->removed_at, 404);
         $v = $r->validate([
             'summary' => 'required|string|max:1500',
-            'action' => 'nullable|in:BOOK,ORDER,SHOP,LEARN_MORE,SIGN_UP,CALL',
-            'url' => 'nullable|url:https|required_if:action,BOOK,ORDER,SHOP,LEARN_MORE,SIGN_UP',
+            'action' => 'exclude_if:type,OFFER|nullable|in:BOOK,ORDER,SHOP,LEARN_MORE,SIGN_UP,CALL',
+            'url' => 'exclude_if:type,OFFER|nullable|url:https|required_if:action,BOOK,ORDER,SHOP,LEARN_MORE,SIGN_UP',
             'image' => 'nullable|image|mimes:jpg,jpeg,png|max:5120|dimensions:min_width=250,min_height=250',
             'publish_at' => ['nullable', 'date', $this->inFuture($r)],
             'timezone' => 'required|timezone',
@@ -78,20 +78,17 @@ class PostController extends BusinessController
         if ($once && Cache::has($once)) {
             return redirect()->route('posts', $location)->with('status', 'This post was already submitted.');
         }
+        $upload = null;
+        $base = rtrim((string) config('google.media_url'), '/');
         if ($r->hasFile('image')) {
-            $base = rtrim((string) config('google.media_url'), '/');
             if (! str_starts_with($base, 'https://')) {
                 return back()->withInput()->withErrors(['image' => 'Images need PUBLIC_MEDIA_URL set to a public HTTPS address.']);
             }
             try {
-                [$bytes, $ext] = app(\App\Services\ImageSanitizer::class)->clean($r->file('image')->getRealPath());
+                $upload = app(\App\Services\ImageSanitizer::class)->clean($r->file('image')->getRealPath());
             } catch (\InvalidArgumentException $e) {
                 return back()->withInput()->withErrors(['image' => $e->getMessage()]);
             }
-            $path = 'posts/'.\Illuminate\Support\Str::random(40).".$ext";
-            \Illuminate\Support\Facades\Storage::disk('public')->put($path, $bytes);
-            \App\Models\Media::create(['user_id' => $r->user()->id, 'path' => $path]);
-            $payload['media'] = [['mediaFormat' => 'PHOTO', 'sourceUrl' => "$base/storage/$path"]];
         }
         $at = empty($v['publish_at']) ? now() : Carbon::parse($v['publish_at'], $v['timezone'])->utc();
         // Native scheduling: send now and let Google publish at scheduledTime.
@@ -101,6 +98,19 @@ class PostController extends BusinessController
         }
         if ($once && ! Cache::add($once, true, now()->addDay())) {
             return redirect()->route('posts', $location)->with('status', 'This post was already submitted.');
+        }
+        if ($upload !== null) {
+            [$bytes, $ext] = $upload;
+            $path = 'posts/'.\Illuminate\Support\Str::random(40).".$ext";
+            if (! \Illuminate\Support\Facades\Storage::disk('public')->put($path, $bytes)) {
+                if ($once) {
+                    Cache::forget($once);
+                }
+
+                return back()->withInput()->withErrors(['image' => 'Could not save the uploaded image. Check storage permissions and disk space.']);
+            }
+            \App\Models\Media::create(['user_id' => $r->user()->id, 'path' => $path]);
+            $payload['media'] = [['mediaFormat' => 'PHOTO', 'sourceUrl' => "$base/storage/$path"]];
         }
         // Due now: hand it to the queue worker directly instead of waiting for the next scheduler minute.
         $now = ! $at->isFuture();
@@ -122,6 +132,7 @@ class PostController extends BusinessController
     public function queued(Request $r, Location $location, ScheduledPost $scheduled)
     {
         abort_unless($scheduled->location_id === $location->id, 404);
+        abort_if($r->isMethod('patch') && $location->removed_at, 404);
         $query = ScheduledPost::where(['id' => $scheduled->id, 'location_id' => $location->id, 'user_id' => $r->user()->id]);
         if ($r->isMethod('patch')) {
             $v = $r->validate(['publish_at' => ['required', 'date', $this->inFuture($r)], 'timezone' => 'required|timezone']);
@@ -142,8 +153,11 @@ class PostController extends BusinessController
     {
         abort_unless($scheduled->location_id === $location->id, 404);
         abort_if($location->removed_at, 404);
-        $this->connection($r);
-        $done = ScheduledPost::whereKey($scheduled->id)->where('status', 'failed')
+        if (! $r->user()->connection?->hasBusinessAccess()) {
+            return redirect()->route('dashboard')->with('error', 'Connect Google first.');
+        }
+        $done = ScheduledPost::where(['id' => $scheduled->id, 'location_id' => $location->id, 'user_id' => $r->user()->id])
+            ->where('status', 'failed')
             ->update(['status' => 'queued', 'attempts' => 0, 'error' => null, 'publish_at' => now()]);
         if ($done) {
             PublishPost::dispatch($scheduled->id);
@@ -161,7 +175,8 @@ class PostController extends BusinessController
             $c = $this->connection($r);
             $summary === null ? $this->google->delete($c, $location, $post) : $this->google->update($c, $location, $post, $summary);
             if ($summary === null) {
-                ScheduledPost::where('location_id', $location->id)->where('google_name', 'like', "%/localPosts/$post")
+                ScheduledPost::where('location_id', $location->id)
+                    ->where('google_name', "{$location->account_name}/{$location->name}/localPosts/$post")
                     ->update(['status' => 'deleted']);
             }
 

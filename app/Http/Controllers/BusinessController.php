@@ -3,6 +3,7 @@ namespace App\Http\Controllers;
 
 use App\Contracts\BusinessProvider;
 use App\Exceptions\ReconnectRequired;
+use App\Models\AnalyticsProperty;
 use App\Models\Location;
 use App\Models\ScheduledPost;
 use App\Support\GoogleError;
@@ -19,7 +20,12 @@ class BusinessController
 
     protected function connection(Request $r)
     {
-        return $r->user()->connection ?? throw new ReconnectRequired('Connect Google first.');
+        $c = $r->user()->connection ?? throw new ReconnectRequired('Connect Google first.');
+        if (! $c->hasBusinessAccess()) {
+            throw new ReconnectRequired('Google Business Profile permission is not granted yet. Reconnect Google in Settings to enable it.');
+        }
+
+        return $c;
     }
 
     /** A failed action returns to the same page with the typed text kept; a failed page goes to the dashboard. */
@@ -44,8 +50,21 @@ class BusinessController
 
     public function index(Request $r)
     {
-        return view('locations', ['locations' => Location::where('user_id', $r->user()->id)->whereNull('removed_at')
-            ->orderBy('account_title')->orderBy('title')->get()]);
+        $userId = $r->user()->id;
+
+        return view('locations', [
+            'locations' => Location::with('analyticsProperty')
+                ->where('user_id', $userId)
+                ->whereNull('removed_at')
+                ->orderBy('account_title')
+                ->orderBy('title')
+                ->get(),
+            'analyticsProperties' => AnalyticsProperty::where('user_id', $userId)
+                ->whereNull('removed_at')
+                ->orderBy('account_title')
+                ->orderBy('title')
+                ->get(),
+        ]);
     }
 
     public function sync(Request $r)
@@ -97,7 +116,7 @@ class BusinessController
             // The reviews are still useful when only the summary call fails.
             try {
                 $summary = $this->google->summary($c, $location->name);
-            } catch (RequestException|ConnectionException $e) {
+            } catch (RequestException|ConnectionException|LockTimeoutException $e) {
                 $this->report($e);
                 $summary = null;
             }
@@ -129,14 +148,20 @@ class BusinessController
                     break;
                 }
             }
+            try {
+                $summary = $this->google->summary($c, $location->name);
+            } catch (RequestException|ConnectionException|LockTimeoutException $e) {
+                $this->report($e);
+                $summary = null;
+            }
 
-            return view('stats', ['location' => $location, 'counts' => $counts, 'partial' => (bool) $page,
-                'summary' => $this->google->summary($c, $location->name)]);
+            return view('stats', ['location' => $location, 'counts' => $counts, 'partial' => (bool) $page, 'summary' => $summary]);
         });
     }
 
     public function reply(Request $r, Location $location, string $review)
     {
+        $r->merge(['review_id' => $review]);
         $comment = $r->isMethod('delete') ? null : $r->validate(['comment' => ['required', 'string',
             // Google limits replies by size, so non-Latin text reaches the limit in fewer characters.
             fn ($attribute, $value, $fail) => strlen($value) > 4096 ? $fail('The reply is too long (limit 4096 bytes).') : null,

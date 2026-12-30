@@ -25,12 +25,26 @@ class ImageSanitizer
         $jpeg = $info[2] === IMAGETYPE_JPEG;
         if ($jpeg && function_exists('exif_read_data')) {
             $angle = [3 => 180, 6 => -90, 8 => 90][@exif_read_data($file)['Orientation'] ?? 0] ?? 0;
-            $image = $angle ? imagerotate($image, $angle, 0) : $image;
+            if ($angle && ($rotated = @imagerotate($image, $angle, 0))) {
+                $image = $rotated;
+            }
+        }
+        if (! $jpeg) {
+            imagealphablending($image, false);
         }
         imagesavealpha($image, true);
         ob_start();
-        $jpeg ? imagejpeg($image, null, 90) : imagepng($image);
+        try {
+            $ok = $jpeg ? imagejpeg($image, null, 90) : imagepng($image);
+            $bytes = ob_get_clean();
+        } catch (\Throwable $e) {
+            ob_end_clean();
+            throw $e;
+        }
+        if (! $ok || $bytes === false) {
+            throw new InvalidArgumentException('The image could not be encoded.');
+        }
 
-        return [ob_get_clean(), $jpeg ? 'jpg' : 'png'];
+        return [$bytes, $jpeg ? 'jpg' : 'png'];
     }
 }

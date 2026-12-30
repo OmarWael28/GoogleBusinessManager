@@ -3,6 +3,7 @@ namespace App\Services;
 
 use App\Exceptions\ReconnectRequired;
 use App\Models\GoogleConnection;
+use Carbon\CarbonInterface;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -10,6 +11,8 @@ use Illuminate\Support\Facades\Http;
 class GoogleBusiness
 {
     private const REVIEWS = 'https://businessprofilereviews.googleapis.com/v1alpha/';
+    private const PERFORMANCE = 'https://businessprofileperformance.googleapis.com/v1/';
+    private const MAX_PAGES = 50;
 
     private function refreshToken(GoogleConnection $c): void
     {
@@ -29,28 +32,47 @@ class GoogleBusiness
             $c->delete();
             throw new ReconnectRequired('Google access was revoked. Reconnect Google.');
         }
-        $t = $response->throw()->json();
-        $c->update(['access_token' => $t['access_token'], 'expires_at' => now()->addSeconds($t['expires_in'])]);
+        $t = $response->throw()->json() ?? [];
+        $update = [
+            'access_token' => $t['access_token'],
+            'expires_at' => now()->addSeconds((int) ($t['expires_in'] ?? 3600)),
+        ];
+        if (! empty($t['refresh_token'])) {
+            $update['refresh_token'] = $t['refresh_token'];
+        }
+        $c->update($update);
     }
 
     protected function client(GoogleConnection $c): PendingRequest
     {
         if ($c->expires_at->lte(now()->addMinute())) {
-            // One refresh at a time; re-read in case another request already did it.
-            Cache::lock("google-refresh:{$c->id}", 30)->block(15, fn () => $this->refreshToken($c->refresh()));
+            // One refresh at a time; re-read in case another request already refreshed or deleted a revoked grant.
+            $token = Cache::lock("google-refresh:{$c->id}", 30)->block(15, function () use ($c) {
+                $fresh = $c->fresh();
+                if (! $fresh) {
+                    throw new ReconnectRequired('Google access was revoked. Reconnect Google.');
+                }
+                $this->refreshToken($fresh);
+                $c->setRawAttributes($fresh->getAttributes(), true);
+
+                return $fresh->access_token;
+            });
+
+            return Http::withToken($token)->timeout(15)->acceptJson();
         }
 
         return Http::withToken($c->access_token)->timeout(15)->acceptJson();
     }
 
-    private function all(GoogleConnection $c, string $url, string $key, array $query): array
+    protected function all(GoogleConnection $c, string $url, string $key, array $query): array
     {
         $items = [];
+        $pages = 0;
         do {
-            $page = $this->client($c)->get($url, $query)->throw()->json();
+            $page = $this->client($c)->get($url, $query)->throw()->json() ?? [];
             $items = array_merge($items, $page[$key] ?? []);
             $query['pageToken'] = $page['nextPageToken'] ?? null;
-        } while ($query['pageToken']);
+        } while ($query['pageToken'] && ++$pages < self::MAX_PAGES);
 
         return $items;
     }
@@ -83,5 +105,47 @@ class GoogleBusiness
         $comment === null
             ? $this->client($c)->delete($url)->throw()
             : $this->client($c)->patch($url, ['comment' => $comment])->throw();
+    }
+
+    public function dailyMetrics(GoogleConnection $c, string $location, array $metrics, CarbonInterface $start, CarbonInterface $end): array
+    {
+        // Google expects repeated dailyMetrics=... keys, not PHP's dailyMetrics[0]=... syntax.
+        $parts = array_map(fn (string $m) => 'dailyMetrics='.rawurlencode($m), array_values($metrics));
+        $parts[] = http_build_query([
+            'dailyRange.start_date.year' => $start->year,
+            'dailyRange.start_date.month' => $start->month,
+            'dailyRange.start_date.day' => $start->day,
+            'dailyRange.end_date.year' => $end->year,
+            'dailyRange.end_date.month' => $end->month,
+            'dailyRange.end_date.day' => $end->day,
+        ], '', '&', PHP_QUERY_RFC3986);
+
+        return $this->client($c)
+            ->get(self::PERFORMANCE."$location:fetchMultiDailyMetricsTimeSeries?".implode('&', $parts))
+            ->throw()
+            ->json() ?? [];
+    }
+
+    public function searchKeywords(
+        GoogleConnection $c,
+        string $location,
+        CarbonInterface $startMonth,
+        CarbonInterface $endMonth,
+        ?string $page = null,
+        int $pageSize = 100,
+    ): array {
+        $query = array_filter([
+            'monthlyRange.start_month.year' => $startMonth->year,
+            'monthlyRange.start_month.month' => $startMonth->month,
+            'monthlyRange.end_month.year' => $endMonth->year,
+            'monthlyRange.end_month.month' => $endMonth->month,
+            'pageSize' => max(1, min(100, $pageSize)),
+            'pageToken' => $page,
+        ], fn ($v) => $v !== null && $v !== '');
+
+        return $this->client($c)
+            ->get(self::PERFORMANCE."$location/searchkeywords/impressions/monthly", $query)
+            ->throw()
+            ->json() ?? [];
     }
 }

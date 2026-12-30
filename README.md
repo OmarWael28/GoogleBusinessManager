@@ -1,5 +1,5 @@
 # Google Business Manager
-Reviews, replies and posts for your Google Business Profiles.
+Reviews, replies, posts, performance metrics, search keywords and Google Analytics (GA4) for your Google Business Profiles.
 
 ## Install on Windows (PowerShell)
 Needs PHP 8.4.1+ (required by the locked dependencies), Composer and MySQL 8. Extract to C:\Projects\GoogleBusinessManager, then create the database `google_business_manager`.
@@ -33,11 +33,28 @@ confirm Google lists it as SCHEDULED. To cancel it, delete it under "On Google".
 Copy the files over your folder (your `.env` is not in the package), then run `php artisan migrate` and
 `php artisan view:clear`, and restart `queue:work` and `schedule:work`.
 
+## Performance metrics and search keywords
+Enable the *Business Profile Performance API* (`businessprofileperformance.googleapis.com`) in Google Cloud. It uses the
+same `business.manage` OAuth scope, so existing users do not need to reconnect. Google retains up to 18 months of daily
+metrics and monthly search keyword impressions, with a 2–3 day lag on recent daily figures. Results are cached for 15 minutes
+(use the Refresh button on either page to fetch fresh data immediately).
+
+## Google Analytics (GA4)
+Enable the *Google Analytics Admin API* (`analyticsadmin.googleapis.com`) and *Google Analytics Data API*
+(`analyticsdata.googleapis.com`) in Google Cloud. These use the `analytics.readonly` OAuth scope — existing users should
+click **Reconnect Google** in Settings once to grant Analytics access. Sync properties from the **Analytics** tab, and
+optionally link a GA4 property to any location on the **Locations** page.
+
 ## Troubleshooting
 - **Quota exceeded (429).** Check the quota of the API named in the failing page in Google Cloud. A limit of 0 means
   access has not been granted to the project yet.
 - **Reviews fail with 403.** Enable the *Business Profile Reviews API* (`businessprofilereviews.googleapis.com`).
   It is separate from the other APIs, has its own quota and is an alpha release.
+- **Performance or Keywords fail with 403.** Enable the *Business Profile Performance API* (`businessprofileperformance.googleapis.com`)
+  in Google Cloud and confirm the location is verified.
+- **Analytics fails with 403.** Enable both the *Google Analytics Admin API* (`analyticsadmin.googleapis.com`) and
+  *Google Analytics Data API* (`analyticsdata.googleapis.com`) in Google Cloud, and ensure your Google account has Viewer
+  access to the GA4 property.
 - **"This server could not reach Google" on Windows.** See the reason in `storage/logs/laravel.log`. For `cURL error 60`,
   download `cacert.pem` from https://curl.se/ca/cacert.pem and set `curl.cainfo` and `openssl.cafile` to it in php.ini.
 - **Image "did not upload".** Set `upload_max_filesize=6M` and `post_max_size=8M` in php.ini.

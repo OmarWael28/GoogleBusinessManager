@@ -45,17 +45,18 @@ class PublishPost implements ShouldQueue
         try {
             $google->ready($connection);
         } catch (ReconnectRequired $e) {
-            $post->update(['status' => 'failed', 'error' => $e->getMessage()]);
+            $post->update(['status' => 'failed', 'error' => Str::limit($e->getMessage(), 250)]);
             return;
         } catch (Throwable $e) {
             // Nothing has been sent yet, so trying again cannot create a duplicate.
             $this->retryLater($post, GoogleError::message($e), 1);
             return;
         }
-        if (isset($post->payload['media'][0]['sourceUrl'])) {
-            \App\Models\Media::where('user_id', $post->user_id)->get()
-                ->filter(fn ($m) => str_ends_with($post->payload['media'][0]['sourceUrl'], '/'.$m->path))
-                ->each(fn ($m) => $m->forceFill(['locked_at' => now()])->save());
+        if ($path = \App\Models\Media::pathFromSourceUrl($post->payload['media'][0]['sourceUrl'] ?? null)) {
+            \App\Models\Media::where('user_id', $post->user_id)
+                ->where('path', $path)
+                ->whereNull('locked_at')
+                ->update(['locked_at' => now()]);
         }
         try {
             $result = $google->create($connection, Location::findOrFail($post->location_id), $post->payload);

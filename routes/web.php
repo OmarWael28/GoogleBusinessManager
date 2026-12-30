@@ -3,6 +3,16 @@ use App\Http\Controllers\GoogleAuthController as Auth;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => auth()->check() ? redirect()->route('dashboard') : view('home'))->name('login');
+if (config('google.demo') && app()->isLocal()) {
+    Route::get('/demo-login', function (\Illuminate\Http\Request $request) {
+        (new \Database\Seeders\DemoSeeder)->run();
+        $user = \App\Models\User::where('google_sub', 'demo-user-001')->firstOrFail();
+        \Illuminate\Support\Facades\Auth::login($user);
+        $request->session()->regenerate();
+
+        return redirect()->route('dashboard')->with('status', 'Signed into Demo Mode with sample Google Business Profile & GA4 data.');
+    })->name('demo.login');
+}
 Route::middleware('throttle:20,1')->group(function () {
     Route::get('/auth/google', [Auth::class, 'redirect'])->name('google');
     Route::get('/auth/google/callback', [Auth::class, 'callback']);
@@ -14,8 +24,10 @@ Route::middleware('auth')->group(function () {
         Route::get('/media', 'media')->name('media');
         Route::delete('/media/{media}', 'destroy')->can('delete', 'media')->name('media.destroy');
     });
-    Route::get('/google/connect', [Auth::class, 'connect'])->name('connect');
-    Route::post('/google/disconnect', [Auth::class, 'disconnect'])->name('disconnect');
+    Route::middleware('throttle:20,1')->group(function () {
+        Route::get('/google/connect', [Auth::class, 'connect'])->name('connect');
+        Route::post('/google/disconnect', [Auth::class, 'disconnect'])->name('disconnect');
+    });
     Route::post('/logout', [Auth::class, 'logout'])->name('logout');
 });
 
@@ -38,7 +50,19 @@ Route::middleware(['auth', 'throttle:60,1'])->controller(\App\Http\Controllers\P
 
 Route::middleware(['auth', 'throttle:30,1', 'can:view,location'])->prefix('/locations/{location}')->group(function () {
     $b = \App\Http\Controllers\BusinessController::class;
+    $p = \App\Http\Controllers\PerformanceController::class;
     Route::get('/stats', [$b, 'stats'])->name('stats');
+    Route::get('/performance', [$p, 'metrics'])->name('performance');
+    Route::get('/keywords', [$p, 'keywords'])->name('keywords');
     Route::get('/reviews/{review}', [$b, 'review'])->where('review', '[A-Za-z0-9_\-]+')->name('review');
     Route::get('/posts/{post}', [\App\Http\Controllers\PostController::class, 'detail'])->where('post', '[A-Za-z0-9_\-]+')->name('post');
 });
+
+Route::middleware(['auth', 'throttle:60,1'])->controller(\App\Http\Controllers\AnalyticsController::class)->group(function () {
+    Route::get('/analytics', 'index')->name('analytics');
+    Route::post('/analytics/sync', 'sync')->name('analytics.sync');
+    Route::patch('/locations/{location}/analytics-property', 'linkLocation')->can('view', 'location')->name('locations.analytics');
+});
+
+Route::middleware(['auth', 'throttle:30,1'])->get('/analytics/{property}', [\App\Http\Controllers\AnalyticsController::class, 'show'])
+    ->can('view', 'property')->name('analytics.show');

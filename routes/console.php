@@ -25,7 +25,7 @@ Schedule::call(function () {
 })->everyMinute();
 
 // Uncertain posts are looked up on Google, never resent.
-Schedule::call(fn () => ScheduledPost::where('status', 'unknown')->where('publish_at', '>', now()->subDays(2))->pluck('id')
+Schedule::call(fn () => ScheduledPost::where('status', 'unknown')->where('updated_at', '>', now()->subDays(2))->pluck('id')
     ->each(fn ($id) => ReconcilePost::dispatch($id)))->everyTenMinutes();
 
 // A worker that died mid-publish may or may not have posted: mark uncertain, never resend.

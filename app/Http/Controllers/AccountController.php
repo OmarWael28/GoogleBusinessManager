@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers;
 
+use App\Models\AnalyticsProperty;
 use App\Models\Location;
 use App\Models\Media;
 use App\Models\ScheduledPost;
@@ -17,6 +18,11 @@ class AccountController
 
         return view('home', [
             'locations' => Location::where('user_id', $id)->whereNull('removed_at')->count(),
+            'locationList' => Location::with('analyticsProperty')->where('user_id', $id)->whereNull('removed_at')
+                ->orderBy('title')->limit(5)->get(),
+            'analyticsProperties' => AnalyticsProperty::where('user_id', $id)->whereNull('removed_at')->count(),
+            'propertyList' => AnalyticsProperty::where('user_id', $id)->whereNull('removed_at')
+                ->orderBy('title')->limit(5)->get(),
             'counts' => $counts,
             'attention' => ScheduledPost::where('user_id', $id)->whereIn('status', ['failed', 'unknown', 'rejected'])
                 ->latest('updated_at')->limit(5)->get(),
@@ -28,7 +34,12 @@ class AccountController
 
     public function media(Request $r)
     {
-        return view('media', ['items' => Media::where('user_id', $r->user()->id)->latest()->paginate(20)]);
+        $userId = $r->user()->id;
+
+        return view('media', [
+            'items' => Media::where('user_id', $userId)->latest()->paginate(20),
+            'inUse' => Media::activePathsForUser($userId),
+        ]);
     }
 
     public function destroy(Media $media)

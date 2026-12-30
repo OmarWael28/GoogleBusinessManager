@@ -63,19 +63,31 @@ class GoogleAuthController
         Auth::login($user);
         $request->session()->regenerate();
 
-        $granted = in_array(GoogleOAuth::BUSINESS, explode(' ', $token['scope'] ?? ''), true);
+        $grantedScopes = array_values(array_filter(explode(' ', (string) ($token['scope'] ?? ''))));
+        $hasBusiness = in_array(GoogleOAuth::BUSINESS, $grantedScopes, true);
+        $hasAnalytics = in_array(GoogleOAuth::ANALYTICS, $grantedScopes, true);
         $refresh = $token['refresh_token'] ?? null;
 
-        // Without a refresh token (new or stored) publishing would stop within an hour.
-        if ($granted && ($refresh || $user->connection()->whereNotNull('refresh_token')->exists())) {
-            $data = ['access_token' => $token['access_token'], 'expires_at' => now()->addSeconds($token['expires_in'])];
+        // Without a refresh token (new or stored) publishing and API reads would stop within an hour.
+        if (($hasBusiness || $hasAnalytics) && ($refresh || $user->connection()->whereNotNull('refresh_token')->exists())) {
+            $data = [
+                'access_token' => $token['access_token'],
+                'expires_at' => now()->addSeconds((int) ($token['expires_in'] ?? 3600)),
+                'scopes' => implode(' ', $grantedScopes),
+            ];
             $user->connection()->updateOrCreate([], $data + ($refresh ? ['refresh_token' => $refresh] : []));
+            if ($oauth['business'] && (! $hasBusiness || ! $hasAnalytics)) {
+                $missing = $hasBusiness ? 'Google Analytics' : 'Google Business Profile';
+
+                return redirect()->route('dashboard')->with('status',
+                    "Google connected without {$missing} permission. You can reconnect in Settings anytime to add it.");
+            }
         } elseif (! $oauth['business'] && ! $user->connection()->exists()) {
             return $this->redirect($request, true);
         } elseif ($oauth['business']) {
-            return redirect()->route('dashboard')->with('error', $granted
+            return redirect()->route('dashboard')->with('error', ($hasBusiness || $hasAnalytics)
                 ? 'Google did not allow offline access. Remove this app in your Google Account permissions, then connect again.'
-                : 'Business Profile permission was not granted. Connect again and tick the Business Profile checkbox.');
+                : 'Google Business Profile and Analytics permissions were not granted. Connect again and tick the permissions you want to use.');
         }
 
         return redirect()->route('dashboard');

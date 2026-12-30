@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Http;
 class GoogleOAuth
 {
     public const BUSINESS = 'https://www.googleapis.com/auth/business.manage';
+    public const ANALYTICS = 'https://www.googleapis.com/auth/analytics.readonly';
 
     public function url(string $state, bool $business, ?string $hint = null): string
     {
@@ -13,7 +14,7 @@ class GoogleOAuth
             'client_id' => config('google.client_id'),
             'redirect_uri' => config('google.redirect_uri'),
             'response_type' => 'code',
-            'scope' => 'openid email profile'.($business ? ' '.self::BUSINESS : ''),
+            'scope' => 'openid email profile'.($business ? ' '.self::BUSINESS.' '.self::ANALYTICS : ''),
             'state' => $state,
             'include_granted_scopes' => 'true',
             'access_type' => $business ? 'offline' : null,
